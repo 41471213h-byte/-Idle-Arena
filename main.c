@@ -6,6 +6,7 @@
 #include "game.h"
 #include "character.h"
 #include "progression.h"
+#include "enemy.h"
 
 #define SCREEN_WIDTH 1000
 #define SCREEN_HEIGHT 700
@@ -25,8 +26,12 @@ Color background = {16, 20, 31, 255};
 Color buttonColor = {38, 50, 71, 255};
 Color hoverColor = {65, 83, 110, 255};
 Color goldColor = {239, 202, 128, 255};
+Color enemyColor = {65, 35, 45, 255};
 
-// Centered text
+// ==============================
+// UI FUNCTIONS
+// ==============================
+
 void centerText(const char *text, int y,
                 int fontSize, Color color) {
 
@@ -41,7 +46,6 @@ void centerText(const char *text, int y,
     );
 }
 
-// Clickable button
 bool drawButton(Rectangle rect, const char *text) {
 
     bool hover = CheckCollisionPointRec(
@@ -56,6 +60,12 @@ bool drawButton(Rectangle rect, const char *text) {
     DrawRectangleLinesEx(rect, 2, goldColor);
 
     int fontSize = 22;
+
+    while (fontSize > 12 &&
+           MeasureText(text, fontSize) > rect.width - 12) {
+        fontSize--;
+    }
+
     int width = MeasureText(text, fontSize);
 
     DrawText(
@@ -70,60 +80,49 @@ bool drawButton(Rectangle rect, const char *text) {
            IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
-// Rarity color
+// ==============================
+// RARITY FUNCTIONS
+// ==============================
+
 Color getRarityColor(Rarity rarity) {
 
     switch (rarity) {
-
-        case R:
-            return SKYBLUE;
-
-        case SR:
-            return PURPLE;
-
-        case SSR:
-            return GOLD;
-
-        default:
-            return WHITE;
+        case R:   return SKYBLUE;
+        case SR:  return PURPLE;
+        case SSR: return GOLD;
+        default:  return WHITE;
     }
 }
 
-// Rarity name
 const char *getRarityName(Rarity rarity) {
 
     switch (rarity) {
-
-        case R:
-            return "R";
-
-        case SR:
-            return "SR";
-
-        case SSR:
-            return "SSR";
-
-        default:
-            return "?";
+        case R:   return "R";
+        case SR:  return "SR";
+        case SSR: return "SSR";
+        default:  return "?";
     }
 }
 
-// Player information
+// ==============================
+// PLAYER INFORMATION
+// ==============================
+
 void drawPlayerInfo(const Player *player) {
 
     DrawText(
         TextFormat("Lv. %d", player->level),
-        30, 25, 22, WHITE
+        25, 25, 22, WHITE
     );
 
     DrawText(
         TextFormat("Gold: %d", player->gold),
-        230, 25, 22, goldColor
+        210, 25, 22, goldColor
     );
 
     DrawText(
         TextFormat("Tickets: %d", player->tickets),
-        480, 25, 22, WHITE
+        460, 25, 22, WHITE
     );
 
     DrawText(
@@ -132,7 +131,42 @@ void drawPlayerInfo(const Player *player) {
     );
 }
 
-// Full character card
+// ==============================
+// HEALTH BAR
+// ==============================
+
+void drawHPBar(Rectangle rect,
+               int hp, int maxHp, Color color) {
+
+    float ratio = 0.0f;
+
+    if (maxHp > 0) {
+        ratio = (float)hp / maxHp;
+    }
+
+    if (ratio < 0.0f)
+        ratio = 0.0f;
+
+    if (ratio > 1.0f)
+        ratio = 1.0f;
+
+    DrawRectangleRec(rect, DARKGRAY);
+
+    Rectangle fill = {
+        rect.x,
+        rect.y,
+        rect.width * ratio,
+        rect.height
+    };
+
+    DrawRectangleRec(fill, color);
+    DrawRectangleLinesEx(rect, 1, WHITE);
+}
+
+// ==============================
+// CHARACTER CARD
+// ==============================
+
 void drawCardUI(Character card, int x, int y) {
 
     Color rarityColor = getRarityColor(card.rarity);
@@ -140,7 +174,6 @@ void drawCardUI(Character card, int x, int y) {
     Rectangle rect = {x, y, 220, 320};
 
     DrawRectangleRec(rect, buttonColor);
-
     DrawRectangleLinesEx(rect, 3, rarityColor);
 
     DrawText(
@@ -153,10 +186,8 @@ void drawCardUI(Character card, int x, int y) {
         x + 100, y + 17, 18, goldColor
     );
 
-    DrawText(
-        card.name,
-        x + 15, y + 50, 25, WHITE
-    );
+    DrawText(card.name,
+             x + 15, y + 50, 25, WHITE);
 
     DrawText(
         TextFormat("Level: %d", card.level),
@@ -199,51 +230,178 @@ void drawCardUI(Character card, int x, int y) {
     );
 }
 
-// Small team card
+// ==============================
+// TEAM CARD
+// ==============================
+
 void drawTeamCard(Character card, int x, int y) {
 
     Color rarityColor = getRarityColor(card.rarity);
 
-    DrawRectangle(
-        x, y, 240, 130, buttonColor
-    );
+    DrawRectangle(x, y, 240, 145, buttonColor);
 
     DrawRectangleLinesEx(
-        (Rectangle){x, y, 240, 130},
+        (Rectangle){x, y, 240, 145},
         2,
         rarityColor
     );
 
     DrawText(
         TextFormat("%s  %s",
-            getRarityName(card.rarity),
-            card.name),
-        x + 12, y + 12, 22, rarityColor
+                   getRarityName(card.rarity),
+                   card.name),
+        x + 12, y + 10, 22, rarityColor
     );
 
     DrawText(
         TextFormat("Lv.%d  CP:%d",
-            card.level,
-            getCombatPower(card)),
-        x + 12, y + 45, 20, WHITE
+                   card.level,
+                   getCombatPower(card)),
+        x + 12, y + 37, 18, WHITE
+    );
+
+    drawHPBar(
+        (Rectangle){x + 12, y + 63, 216, 12},
+        card.hp,
+        card.maxHp,
+        GREEN
     );
 
     DrawText(
-        TextFormat("HP:%d  ATK:%d",
-            card.maxHp,
-            card.attack),
-        x + 12, y + 75, 18, GREEN
+        TextFormat("HP: %d / %d",
+                   card.hp, card.maxHp),
+        x + 12, y + 81, 17, GREEN
     );
 
     DrawText(
-        TextFormat("DEF:%d  SPD:%d",
-            card.defense,
-            card.speed),
-        x + 12, y + 100, 18, WHITE
+        TextFormat("ATK:%d  DEF:%d",
+                   card.attack, card.defense),
+        x + 12, y + 102, 18, WHITE
+    );
+
+    DrawText(
+        TextFormat("SPD:%d  CRIT:%d%%",
+                   card.speed, card.critRate),
+        x + 12, y + 123, 16, LIGHTGRAY
     );
 }
 
-// Main function
+// ==============================
+// ENEMY FUNCTIONS
+// ==============================
+
+const char *getEnemyTypeName(EnemyType type) {
+
+    switch (type) {
+        case NORMAL:
+            return "NORMAL ENEMY";
+
+        case MINI_BOSS:
+            return "MINI BOSS";
+
+        case BIG_BOSS:
+            return "BIG BOSS";
+
+        default:
+            return "UNKNOWN";
+    }
+}
+
+Color getEnemyTypeColor(EnemyType type) {
+
+    switch (type) {
+        case NORMAL:
+            return LIGHTGRAY;
+
+        case MINI_BOSS:
+            return ORANGE;
+
+        case BIG_BOSS:
+            return RED;
+
+        default:
+            return WHITE;
+    }
+}
+
+int getTotalEnemyPower(const Enemy enemies[],
+                       int enemyCount) {
+
+    int total = 0;
+
+    for (int i = 0; i < enemyCount; i++) {
+        total += getEnemyPower(enemies[i]);
+    }
+
+    return total;
+}
+
+// ==============================
+// ENEMY CARD UI
+// ==============================
+
+void drawEnemyCard(Enemy enemy, int x, int y) {
+
+    Color borderColor = getEnemyTypeColor(enemy.type);
+
+    DrawRectangle(x, y, 240, 190, enemyColor);
+
+    DrawRectangleLinesEx(
+        (Rectangle){x, y, 240, 190},
+        3,
+        borderColor
+    );
+
+    DrawText(
+        getEnemyTypeName(enemy.type),
+        x + 12, y + 10, 17, borderColor
+    );
+
+    DrawText(
+        enemy.name,
+        x + 12, y + 34, 24, WHITE
+    );
+
+    DrawText(
+        TextFormat("CP: %d", getEnemyPower(enemy)),
+        x + 12, y + 64, 18, goldColor
+    );
+
+    drawHPBar(
+        (Rectangle){x + 12, y + 90, 216, 12},
+        enemy.hp,
+        enemy.maxHp,
+        RED
+    );
+
+    DrawText(
+        TextFormat("HP: %d / %d",
+                   enemy.hp, enemy.maxHp),
+        x + 12, y + 108, 18, WHITE
+    );
+
+    DrawText(
+        TextFormat("ATK:%d  DEF:%d",
+                   enemy.attack, enemy.defense),
+        x + 12, y + 133, 18, WHITE
+    );
+
+    DrawText(
+        TextFormat("SPD:%d  CRIT:%d%%",
+                   enemy.speed, enemy.critRate),
+        x + 12, y + 156, 16, LIGHTGRAY
+    );
+
+    DrawText(
+        getEnemySkillName(enemy),
+        x + 12, y + 174, 14, borderColor
+    );
+}
+
+// ==============================
+// MAIN FUNCTION
+// ==============================
+
 int main(void) {
 
     srand((unsigned int)time(NULL));
@@ -251,12 +409,11 @@ int main(void) {
     InitWindow(
         SCREEN_WIDTH,
         SCREEN_HEIGHT,
-        "Idle Arena"
+        "Idle Arena v0.4"
     );
 
     SetTargetFPS(60);
 
-    // Initialize player
     Player player = {
         .level = 1,
         .exp = 0,
@@ -267,8 +424,15 @@ int main(void) {
         .team = {-1, -1, -1}
     };
 
-    // Give three starter characters
     initCharacters(&player);
+
+    // Enemy data
+    Enemy enemies[TEAM_SIZE] = {0};
+
+    int enemyCount = 0;
+
+    // Preview stage does not change real progress
+    int previewStage = player.stage;
 
     GameScreen screen = MENU;
 
@@ -294,6 +458,7 @@ int main(void) {
             // =========================
             // MAIN MENU
             // =========================
+
             case MENU:
 
                 centerText(
@@ -314,10 +479,20 @@ int main(void) {
 
                     if (getTeamCount(&player) > 0) {
 
-                        screen = BATTLE;
+                        previewStage = player.stage;
+
+                        enemyCount = generateEnemies(
+                            previewStage,
+                            enemies
+                        );
+
+                        if (enemyCount > 0) {
+                            screen = BATTLE;
+                        } else {
+                            message = "Enemy generation failed!";
+                        }
 
                     } else {
-
                         message = "Select a team first!";
                     }
                 }
@@ -327,6 +502,7 @@ int main(void) {
                     "CHARACTERS")) {
 
                     selected = 0;
+                    message = "";
                     screen = CHARACTERS;
                 }
 
@@ -370,7 +546,7 @@ int main(void) {
                 );
 
                 centerText(
-                    "Version 0.3",
+                    "Version 0.4",
                     650, 18, GRAY
                 );
 
@@ -379,6 +555,7 @@ int main(void) {
             // =========================
             // SUMMON SYSTEM
             // =========================
+
             case SUMMON:
 
                 centerText(
@@ -402,13 +579,11 @@ int main(void) {
 
                     DrawRectangleLinesEx(
                         (Rectangle){390, 130, 220, 320},
-                        3,
-                        goldColor
+                        3, goldColor
                     );
 
                     centerText(
-                        "?",
-                        220, 100, goldColor
+                        "?", 220, 100, goldColor
                     );
                 }
 
@@ -418,8 +593,7 @@ int main(void) {
                 );
 
                 centerText(
-                    message,
-                    495, 20, WHITE
+                    message, 495, 20, WHITE
                 );
 
                 if (drawButton(
@@ -458,6 +632,7 @@ int main(void) {
             // =========================
             // CHARACTER COLLECTION
             // =========================
+
             case CHARACTERS:
 
                 centerText(
@@ -481,8 +656,8 @@ int main(void) {
 
                     centerText(
                         TextFormat("%d / %d",
-                            selected + 1,
-                            player.characterCount),
+                                   selected + 1,
+                                   player.characterCount),
                         470, 24, WHITE
                     );
 
@@ -533,6 +708,7 @@ int main(void) {
             // =========================
             // UPGRADE SYSTEM
             // =========================
+
             case UPGRADE:
 
                 centerText(
@@ -596,7 +772,8 @@ int main(void) {
                         ))) {
 
                         int result = upgradeCharacter(
-                            &player, selected
+                            &player,
+                            selected
                         );
 
                         if (result == 1) {
@@ -631,6 +808,7 @@ int main(void) {
             // =========================
             // TEAM FORMATION
             // =========================
+
             case TEAM:
 
                 centerText(
@@ -648,13 +826,12 @@ int main(void) {
                     115, 22, WHITE
                 );
 
-                // Three team slots
                 for (int i = 0; i < TEAM_SIZE; i++) {
 
                     int x = 110 + i * 270;
 
                     Rectangle slot = {
-                        x, 165, 240, 130
+                        x, 165, 240, 145
                     };
 
                     int index = player.team[i];
@@ -675,7 +852,7 @@ int main(void) {
 
                         DrawText(
                             "EMPTY SLOT",
-                            x + 50, 215,
+                            x + 50, 220,
                             22, LIGHTGRAY
                         );
                     }
@@ -704,13 +881,13 @@ int main(void) {
                     }
                 }
 
-                // Remove selected slot member
                 if (drawButton(
-                    (Rectangle){350, 310, 300, 40},
+                    (Rectangle){350, 320, 300, 40},
                     "REMOVE MEMBER")) {
 
                     removeTeamMember(
-                        &player, selectedSlot
+                        &player,
+                        selectedSlot
                     );
 
                     message = "Member removed!";
@@ -721,7 +898,7 @@ int main(void) {
                         "Select hero for Slot %d",
                         selectedSlot + 1
                     ),
-                    365, 22, goldColor
+                    370, 22, goldColor
                 );
 
                 if (player.characterCount > 0) {
@@ -732,7 +909,7 @@ int main(void) {
                     );
 
                     if (drawButton(
-                        (Rectangle){200, 435, 130, 50},
+                        (Rectangle){200, 445, 130, 50},
                         "PREV")) {
 
                         if (teamSelected > 0)
@@ -742,7 +919,7 @@ int main(void) {
                     }
 
                     if (drawButton(
-                        (Rectangle){670, 435, 130, 50},
+                        (Rectangle){670, 445, 130, 50},
                         "NEXT")) {
 
                         if (teamSelected <
@@ -753,7 +930,7 @@ int main(void) {
                     }
 
                     if (drawButton(
-                        (Rectangle){350, 545, 300, 45},
+                        (Rectangle){350, 555, 300, 40},
                         "ASSIGN TO TEAM")) {
 
                         int result = setTeamMember(
@@ -779,7 +956,7 @@ int main(void) {
 
                 centerText(
                     message,
-                    595, 18, LIGHTGRAY
+                    600, 18, LIGHTGRAY
                 );
 
                 if (drawButton(
@@ -795,40 +972,76 @@ int main(void) {
             // =========================
             // BATTLE ARENA
             // =========================
-            case BATTLE:
+
+            case BATTLE: {
+
+                EnemyType stageType =
+                    getStageType(previewStage);
 
                 centerText(
                     "BATTLE ARENA",
-                    75, 40, goldColor
+                    65, 36, goldColor
                 );
 
                 centerText(
                     TextFormat(
-                        "Stage %d / %d",
-                        player.stage,
+                        "Preview Stage %d / %d",
+                        previewStage,
                         MAX_STAGE
                     ),
-                    130, 24, WHITE
-                );
-
-                // Enemy placeholder
-                DrawRectangle(
-                    400, 180, 200, 160,
-                    DARKGRAY
+                    110, 25, WHITE
                 );
 
                 centerText(
-                    "ENEMY",
-                    240, 30, WHITE
+                    getEnemyTypeName(stageType),
+                    142, 22,
+                    getEnemyTypeColor(stageType)
+                );
+
+                // Center enemy cards
+                int cardWidth = 240;
+                int gap = 30;
+
+                int totalWidth =
+                    enemyCount * cardWidth
+                    + (enemyCount - 1) * gap;
+
+                int startX =
+                    (SCREEN_WIDTH - totalWidth) / 2;
+
+                for (int i = 0;
+                     i < enemyCount;
+                     i++) {
+
+                    int x = startX +
+                            i * (cardWidth + gap);
+
+                    drawEnemyCard(
+                        enemies[i],
+                        x, 175
+                    );
+                }
+
+                centerText(
+                    TextFormat(
+                        "Enemy Power: %d",
+                        getTotalEnemyPower(
+                            enemies,
+                            enemyCount
+                        )
+                    ),
+                    375, 20, RED
                 );
 
                 centerText(
                     "VS",
-                    355, 28, goldColor
+                    402, 26, goldColor
                 );
 
-                // Display selected team
-                for (int i = 0; i < TEAM_SIZE; i++) {
+                // Player team cards
+                for (int i = 0;
+                     i < TEAM_SIZE;
+                     i++) {
 
                     int x = 110 + i * 270;
 
@@ -839,20 +1052,20 @@ int main(void) {
 
                         drawTeamCard(
                             player.collection[index],
-                            x, 405
+                            x, 438
                         );
 
                     } else {
 
                         DrawRectangle(
-                            x, 405, 240, 130,
+                            x, 438, 240, 145,
                             buttonColor
                         );
 
                         DrawText(
-                            "EMPTY",
-                            x + 75, 455, 25,
-                            LIGHTGRAY
+                            "EMPTY SLOT",
+                            x + 45, 495,
+                            22, LIGHTGRAY
                         );
                     }
                 }
@@ -862,18 +1075,76 @@ int main(void) {
                         "Team Power: %d",
                         getTeamPower(&player)
                     ),
-                    555, 22, goldColor
+                    590, 20, goldColor
                 );
 
+                // Previous stage preview
                 if (drawButton(
-                    (Rectangle){350, 615, 300, 55},
+                    (Rectangle){25, 635, 170, 45},
+                    "PREV STAGE")) {
+
+                    if (previewStage > 1) {
+
+                        previewStage--;
+
+                        enemyCount = generateEnemies(
+                            previewStage,
+                            enemies
+                        );
+                    }
+                }
+
+                // Generate new enemies
+                if (drawButton(
+                    (Rectangle){210, 635, 180, 45},
+                    "REGENERATE")) {
+
+                    enemyCount = generateEnemies(
+                        previewStage,
+                        enemies
+                    );
+                }
+
+                // Return to main menu
+                if (drawButton(
+                    (Rectangle){405, 635, 190, 45},
                     "BACK TO MENU")) {
 
                     message = "";
                     screen = MENU;
                 }
 
+                // Return to actual stage
+                if (drawButton(
+                    (Rectangle){610, 635, 170, 45},
+                    "RESET STAGE")) {
+
+                    previewStage = player.stage;
+
+                    enemyCount = generateEnemies(
+                        previewStage,
+                        enemies
+                    );
+                }
+
+                // Next stage preview
+                if (drawButton(
+                    (Rectangle){795, 635, 180, 45},
+                    "NEXT STAGE")) {
+
+                    if (previewStage < MAX_STAGE) {
+
+                        previewStage++;
+
+                        enemyCount = generateEnemies(
+                            previewStage,
+                            enemies
+                        );
+                    }
+                }
+
                 break;
+            }
         }
 
         EndDrawing();

@@ -13,6 +13,7 @@
 #include "achievement.h"
 #include "save.h"
 #include "synergy.h"
+#include "visual.h"
 
 #define SCREEN_WIDTH 1000
 #define SCREEN_HEIGHT 700
@@ -152,29 +153,18 @@ void drawPlayerInfo(const Player *player) {
 void drawHPBar(Rectangle rect,
                int hp, int maxHp, Color color) {
 
-    float ratio = 0.0f;
+    // Keep the original interface; visual.c chooses color from HP ratio.
+    (void)color;
+    drawHealthBar(rect, hp, maxHp);
+}
 
-    if (maxHp > 0) {
-        ratio = (float)hp / maxHp;
+// Keep long names and values inside the text area beside each portrait.
+static void drawFittedText(const char *text, int x, int y,
+                           int fontSize, int maxWidth, Color color) {
+    while (fontSize > 10 && MeasureText(text, fontSize) > maxWidth) {
+        fontSize--;
     }
-
-    if (ratio < 0.0f)
-        ratio = 0.0f;
-
-    if (ratio > 1.0f)
-        ratio = 1.0f;
-
-    DrawRectangleRec(rect, DARKGRAY);
-
-    Rectangle fill = {
-        rect.x,
-        rect.y,
-        rect.width * ratio,
-        rect.height
-    };
-
-    DrawRectangleRec(fill, color);
-    DrawRectangleLinesEx(rect, 1, WHITE);
+    DrawText(text, x, y, fontSize, color);
 }
 
 // ==============================
@@ -200,22 +190,24 @@ void drawCardUI(Character card, int x, int y) {
         x + 100, y + 17, 18, goldColor
     );
 
-    DrawText(card.name,
-             x + 15, y + 50, 25, WHITE);
+    drawFittedText(card.name, x + 15, y + 50, 25, 190, WHITE);
 
-    DrawText(
+    // Portrait occupies the upper right; all original stats remain visible.
+    drawHeroPortrait(card.classType, (Rectangle){x + 132, y + 82, 76, 76});
+
+    drawFittedText(
         TextFormat("Level: %d", card.level),
-        x + 15, y + 85, 20, WHITE
+        x + 15, y + 85, 20, 111, WHITE
     );
 
-    DrawText(
+    drawFittedText(
         TextFormat("HP: %d", card.maxHp),
-        x + 15, y + 115, 20, GREEN
+        x + 15, y + 115, 20, 111, GREEN
     );
 
-    DrawText(
+    drawFittedText(
         TextFormat("ATK: %d", card.attack),
-        x + 15, y + 145, 20, RED
+        x + 15, y + 145, 20, 111, RED
     );
 
     DrawText(
@@ -260,18 +252,20 @@ void drawTeamCard(Character card, int x, int y) {
         rarityColor
     );
 
-    DrawText(
+    drawHeroPortrait(card.classType, (Rectangle){x + 174, y + 7, 53, 53});
+
+    drawFittedText(
         TextFormat("%s  %s",
                    getRarityName(card.rarity),
                    card.name),
-        x + 12, y + 10, 22, rarityColor
+        x + 12, y + 10, 22, 155, rarityColor
     );
 
-    DrawText(
+    drawFittedText(
         TextFormat("Lv.%d  CP:%d",
                    card.level,
                    getCombatPower(card)),
-        x + 12, y + 37, 18, WHITE
+        x + 12, y + 37, 18, 155, WHITE
     );
 
     drawHPBar(
@@ -371,14 +365,16 @@ void drawEnemyCard(Enemy enemy, int x, int y) {
         x + 12, y + 10, 17, borderColor
     );
 
-    DrawText(
+    drawEnemyPortrait(enemy.name, (Rectangle){x + 169, y + 27, 59, 59});
+
+    drawFittedText(
         enemy.name,
-        x + 12, y + 34, 24, WHITE
+        x + 12, y + 34, 24, 150, WHITE
     );
 
-    DrawText(
+    drawFittedText(
         TextFormat("CP: %d", getEnemyPower(enemy)),
-        x + 12, y + 64, 18, goldColor
+        x + 12, y + 64, 18, 150, goldColor
     );
 
     drawHPBar(
@@ -510,7 +506,64 @@ static bool startFight(const Player *p,BattleState *b,SynergyState *s,int stage)
     applySynergiesToHeroes(heroes,n,s);
     for(int i=0;i<n;i++) copy.collection[indices[i]]=heroes[i];
     initBattle(b,&copy,enemies,count);
+    // Expire any old floating text before a new battle starts.
+    for (int i = 0; i < 12; i++) {
+        updateVisualEffects(0.1f);
+    }
     return getBattleResult(b)==BATTLE_RUNNING;
+}
+
+// ==============================
+// BATTLE VISUAL EFFECTS
+// ==============================
+
+static void updateBattleWithVisuals(BattleState *battle, float deltaTime) {
+    int oldHeroHp[TEAM_SIZE] = {0};
+    int oldEnemyHp[TEAM_SIZE] = {0};
+    int previousAction = battle->actionSerial;
+
+    for (int i = 0; i < battle->heroCount; i++) {
+        oldHeroHp[i] = battle->heroes[i].hp;
+    }
+    for (int i = 0; i < battle->enemyCount; i++) {
+        oldEnemyHp[i] = battle->enemies[i].hp;
+    }
+
+    updateBattle(battle, deltaTime);
+
+    // Compare actual HP changes so group attacks and healing are shown too.
+    bool damageDealt = false;
+    int heroStart = (SCREEN_WIDTH - (battle->heroCount * 240
+                     + (battle->heroCount - 1) * 30)) / 2;
+    int enemyStart = (SCREEN_WIDTH - (battle->enemyCount * 240
+                      + (battle->enemyCount - 1) * 30)) / 2;
+
+    for (int i = 0; i < battle->heroCount; i++) {
+        int difference = oldHeroHp[i] - battle->heroes[i].hp;
+        if (difference != 0) {
+            spawnDamageText(
+                (Vector2){heroStart + i * 270 + 120, 455},
+                difference, difference > 0 ? RED : GREEN
+            );
+            if (difference > 0) damageDealt = true;
+        }
+    }
+
+    for (int i = 0; i < battle->enemyCount; i++) {
+        int difference = oldEnemyHp[i] - battle->enemies[i].hp;
+        if (difference != 0) {
+            spawnDamageText(
+                (Vector2){enemyStart + i * 270 + 120, 225},
+                difference, difference > 0 ? RED : GREEN
+            );
+            if (difference > 0) damageDealt = true;
+        }
+    }
+
+    if (damageDealt || (battle->actionSerial != previousAction &&
+                        battle->lastDamage > 0)) {
+        playGameSound(VISUAL_SOUND_ATTACK);
+    }
 }
 
 // ==============================
@@ -524,11 +577,14 @@ int main(void) {
     InitWindow(
         SCREEN_WIDTH,
         SCREEN_HEIGHT,
-        "Idle Arena v0.5"
+        "Idle Arena v0.6"
     );
 
     SetTargetFPS(60);
     ChangeDirectory(GetApplicationDirectory());
+
+    // Load textures and audio after the window and working directory exist.
+    loadVisualAssets();
 
     Player player = {
         .level = 1,
@@ -570,8 +626,11 @@ int main(void) {
 
     while (!WindowShouldClose() && running) {
 
+        float deltaTime = GetFrameTime();
+        updateVisualEffects(deltaTime);
+
         if (screen == BATTLE && getBattleResult(&battle) == BATTLE_RUNNING) {
-            updateBattle(&battle, GetFrameTime());
+            updateBattleWithVisuals(&battle, deltaTime);
         }
 
         // Settle each completed battle exactly once.
@@ -580,6 +639,7 @@ int main(void) {
 
             if (result == BATTLE_WIN) {
                 settled = true;
+                playGameSound(VISUAL_SOUND_VICTORY);
                 giveReward(&player, getStageType(fightStage));
 
                 if (fightStage == player.stage) {
@@ -595,6 +655,7 @@ int main(void) {
                         message, sizeof(message));
             } else if (result == BATTLE_LOSE) {
                 settled = true;
+                playGameSound(VISUAL_SOUND_DEFEAT);
                 snprintf(message, sizeof(message), "Defeat. Upgrade your heroes and retry.");
             }
         }
@@ -602,6 +663,18 @@ int main(void) {
         BeginDrawing();
 
         ClearBackground(background);
+
+        // Select the visual background for the current screen.
+        int backgroundType = VISUAL_BG_MENU;
+        if (screen == BATTLE || screen == ENEMY_PREVIEW) {
+            backgroundType = VISUAL_BG_BATTLE;
+        } else if (screen == SUMMON) {
+            backgroundType = VISUAL_BG_SUMMON;
+        }
+        drawGameBackground(backgroundType);
+
+        // Keep text readable over both actual images and fallback backgrounds.
+        DrawRectangle(0, 0, SCREEN_WIDTH, 62, (Color){16, 20, 31, 225});
 
         if (screen != TITLE && screen != CONFIRM_NEW) {
             drawPlayerInfo(&player);
@@ -648,7 +721,7 @@ int main(void) {
                 }
 
                 centerText(message, 510, 20, LIGHTGRAY);
-                centerText("Version 0.5", 650, 18, GRAY);
+                centerText("Version 0.6", 650, 18, GRAY);
                 break;
 
             case CONFIRM_NEW:
@@ -773,7 +846,7 @@ int main(void) {
                 );
 
                 centerText(
-                    "Version 0.5",
+                    "Version 0.6",
                     650, 18, GRAY
                 );
 
@@ -796,6 +869,7 @@ int main(void) {
                         player.collection[lastDraw],
                         390, 130
                     );
+                    drawSummonEffect((Rectangle){390, 130, 220, 320});
 
                 } else {
 
@@ -834,6 +908,8 @@ int main(void) {
                     if (result >= 0) {
 
                         lastDraw = result;
+                        startSummonEffect(player.collection[result].rarity);
+                        playGameSound(VISUAL_SOUND_SUMMON);
                         changed(&player, &achievements, "Summon successful!", message, sizeof(message));
 
                     } else if (result == -1) {
@@ -1302,9 +1378,9 @@ int main(void) {
                     teamPower += getCombatPower(battle.heroes[i]);
 
                     if (battle.heroes[i].hp <= 0) {
-                        DrawText("DEFEATED", x + 165, 432, 12, RED);
+                        DrawText("DEFEATED", x + 165, 503, 12, RED);
                     } else if (battle.heroShield[i]) {
-                        DrawText("SHIELD", x + 170, 432, 12, SKYBLUE);
+                        DrawText("SHIELD", x + 170, 503, 12, SKYBLUE);
                     }
 
                     if (result == BATTLE_RUNNING && battle.attackerSide == 0 &&
@@ -1317,6 +1393,9 @@ int main(void) {
                 formatSynergySummary(&synergy, summary, sizeof(summary));
                 centerText(summary, 591, 16, GREEN);
                 centerText(battle.log, 609, 17, WHITE);
+
+                // Draw floating damage and healing above the live cards.
+                drawVisualEffects();
 
                 if (result == BATTLE_RUNNING) {
                     if (drawButton((Rectangle){350, 642, 300, 40}, "RETREAT TO MENU")) {
@@ -1533,6 +1612,8 @@ int main(void) {
         fprintf(stderr, "Could not save game.\n");
     }
 
+    // Release textures and audio before closing the graphics context.
+    unloadVisualAssets();
     CloseWindow();
 
     return 0;

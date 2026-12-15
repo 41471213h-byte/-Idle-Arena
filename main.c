@@ -2,11 +2,17 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <time.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "game.h"
 #include "character.h"
 #include "progression.h"
 #include "enemy.h"
+#include "battle.h"
+#include "achievement.h"
+#include "save.h"
+#include "synergy.h"
 
 #define SCREEN_WIDTH 1000
 #define SCREEN_HEIGHT 700
@@ -18,7 +24,11 @@ typedef enum {
     CHARACTERS,
     SUMMON,
     UPGRADE,
-    TEAM
+    TEAM,
+    TITLE,
+    CONFIRM_NEW,
+    ACHIEVEMENTS,
+    ENEMY_PREVIEW
 } GameScreen;
 
 // Game colors
@@ -34,6 +44,10 @@ Color enemyColor = {65, 35, 45, 255};
 
 void centerText(const char *text, int y,
                 int fontSize, Color color) {
+
+    while (fontSize > 12 && MeasureText(text, fontSize) > SCREEN_WIDTH - 40) {
+        fontSize--;
+    }
 
     int width = MeasureText(text, fontSize);
 
@@ -399,6 +413,107 @@ void drawEnemyCard(Enemy enemy, int x, int y) {
 }
 
 // ==============================
+// SAVE, ACHIEVEMENTS AND BATTLE HELPERS
+// ==============================
+
+static void resetPlayer(Player *p,AchievementState *a){
+    *p=(Player){.level=1,.gold=500,.tickets=3,.stage=1,.team={-1,-1,-1}};
+    initCharacters(p); initAchievements(a);
+    a->items[ACH_CONQUER_ALL_STAGES].description="Defeat Stage 20 Boss";
+}
+// Store only numeric achievement flags; never serialize string pointers.
+#define META_MAGIC 0x41434835u
+#define TEMP_SAVE "idle_arena_save.tmp"
+#define BACKUP_SAVE "idle_arena_save.bak"
+typedef struct { unsigned int magic, mask; } AchievementRecord;
+static bool cleared(const AchievementState *a){
+    return a->items[ACH_CONQUER_ALL_STAGES].unlocked != 0;
+}
+static void restoreMask(AchievementState *a,unsigned int mask){
+    initAchievements(a);
+    a->items[ACH_CONQUER_ALL_STAGES].description="Defeat Stage 20 Boss";
+    for(int i=0;i<MAX_ACHIEVEMENTS;i++) if(mask & (1u<<i)){
+        a->items[i].unlocked=1; a->unlockedCount++;
+    }
+}
+static bool restoreGame(Player *p,AchievementState *a){
+    Player loaded;
+    const char *path = hasSaveFile(SAVE_FILE_PATH) ? SAVE_FILE_PATH : BACKUP_SAVE;
+    if(!loadGame(&loaded,path)) return false;
+    FILE *f=fopen(path,"rb");
+    if(!f) return false;
+    AchievementRecord record={0};
+    bool ok=fseek(f,(long)sizeof(SaveData),SEEK_SET)==0 &&
+        fread(&record,sizeof(record),1,f)==1 && record.magic==META_MAGIC &&
+        (record.mask >> MAX_ACHIEVEMENTS)==0;
+    fclose(f);
+    if(!ok) return false; // Legacy save cannot reliably recover claimed rewards.
+    for (int i = 0; i < TEAM_SIZE; i++) {
+        for (int j = 0; j < i; j++) {
+            if (loaded.team[i] >= 0 && loaded.team[i] == loaded.team[j]) {
+                loaded.team[i] = -1;
+            }
+        }
+    }
+    *p=loaded; restoreMask(a,record.mask); return true;
+}
+static bool persist(Player *p,const AchievementState *a){
+    AchievementRecord record={META_MAGIC,0};
+    for(int i=0;i<MAX_ACHIEVEMENTS;i++) if(a->items[i].unlocked) record.mask|=1u<<i;
+    // Original saveGame writes the original Player format; append metadata.
+    if(!saveGame(p,TEMP_SAVE)) return false;
+    FILE *f=fopen(TEMP_SAVE,"ab");
+    if(!f){remove(TEMP_SAVE);return false;}
+    bool ok=fwrite(&record,sizeof(record),1,f)==1;
+    if(fclose(f)!=0) ok=false;
+    if(!ok){remove(TEMP_SAVE);return false;}
+    bool hadSave=hasSaveFile(SAVE_FILE_PATH)!=0;
+    if(hadSave){
+        remove(BACKUP_SAVE);
+        if(rename(SAVE_FILE_PATH,BACKUP_SAVE)!=0){remove(TEMP_SAVE);return false;}
+    }
+    if(rename(TEMP_SAVE,SAVE_FILE_PATH)!=0){
+        if(hadSave) rename(BACKUP_SAVE,SAVE_FILE_PATH);
+        remove(TEMP_SAVE);return false;
+    }
+    return true;
+}
+static void changed(Player *p,AchievementState *a,const char *success,char *message,size_t n){
+    // The original achievement module treats reaching stage 20 as completion.
+    // Evaluate a temporary copy at stage 19 until the final boss actually dies.
+    Player evaluation=*p;
+    if(!cleared(a) && evaluation.stage>=MAX_STAGE) evaluation.stage=MAX_STAGE-1;
+    int count=updateAchievements(a,&evaluation);
+    p->gold=evaluation.gold; p->tickets=evaluation.tickets;
+    bool ok=persist(p,a);
+    if(count) snprintf(message,n,"%s | %d achievement(s) unlocked%s",success,count,ok?"":" | SAVE FAILED");
+    else snprintf(message,n,"%s%s",success,ok?"":" | SAVE FAILED");
+}
+static void awardFinalAchievement(Player *p,AchievementState *a){
+    Achievement *final=&a->items[ACH_CONQUER_ALL_STAGES];
+    if(!final->unlocked){
+        final->unlocked=1; a->unlockedCount++;
+        p->gold+=final->rewardGold; p->tickets+=final->rewardTickets;
+    }
+}
+static bool startFight(const Player *p,BattleState *b,SynergyState *s,int stage){
+    Enemy enemies[TEAM_SIZE]={0};
+    int count=generateEnemies(stage,enemies);
+    if(count<=0 || getTeamCount(p)<=0) return false;
+    // Apply bonuses before initBattle builds the speed-sorted turn queue.
+    Player copy=*p;
+    Character heroes[TEAM_SIZE]; int indices[TEAM_SIZE],n=0;
+    for(int i=0;i<TEAM_SIZE;i++){
+        int k=p->team[i]; if(k>=0 && k<p->characterCount){indices[n]=k; heroes[n++]=p->collection[k];}
+    }
+    evaluateHeroesSynergies(heroes,n,s);
+    applySynergiesToHeroes(heroes,n,s);
+    for(int i=0;i<n;i++) copy.collection[indices[i]]=heroes[i];
+    initBattle(b,&copy,enemies,count);
+    return getBattleResult(b)==BATTLE_RUNNING;
+}
+
+// ==============================
 // MAIN FUNCTION
 // ==============================
 
@@ -409,10 +524,11 @@ int main(void) {
     InitWindow(
         SCREEN_WIDTH,
         SCREEN_HEIGHT,
-        "Idle Arena v0.4"
+        "Idle Arena v0.5"
     );
 
     SetTargetFPS(60);
+    ChangeDirectory(GetApplicationDirectory());
 
     Player player = {
         .level = 1,
@@ -424,7 +540,14 @@ int main(void) {
         .team = {-1, -1, -1}
     };
 
-    initCharacters(&player);
+    AchievementState achievements;
+    resetPlayer(&player, &achievements);
+    BattleState battle = {0};
+    SynergyState synergy = {0};
+    int fightStage = 1;
+    bool activeGame = false;
+    bool settled = false;
+    char summary[256] = "";
 
     // Enemy data
     Enemy enemies[TEAM_SIZE] = {0};
@@ -434,7 +557,7 @@ int main(void) {
     // Preview stage does not change real progress
     int previewStage = player.stage;
 
-    GameScreen screen = MENU;
+    GameScreen screen = TITLE;
 
     bool running = true;
 
@@ -443,21 +566,112 @@ int main(void) {
     int selectedSlot = 0;
     int teamSelected = 0;
 
-    const char *message = "";
+    char message[256] = "";
 
     while (!WindowShouldClose() && running) {
+
+        if (screen == BATTLE && getBattleResult(&battle) == BATTLE_RUNNING) {
+            updateBattle(&battle, GetFrameTime());
+        }
+
+        // Settle each completed battle exactly once.
+        if (screen == BATTLE && !settled) {
+            BattleResult result = getBattleResult(&battle);
+
+            if (result == BATTLE_WIN) {
+                settled = true;
+                giveReward(&player, getStageType(fightStage));
+
+                if (fightStage == player.stage) {
+                    if (player.stage < MAX_STAGE) {
+                        player.stage++;
+                    } else {
+                        awardFinalAchievement(&player, &achievements);
+                    }
+                }
+
+                changed(&player, &achievements,
+                        fightStage == MAX_STAGE ? "Arena cleared!" : "Victory! Rewards granted.",
+                        message, sizeof(message));
+            } else if (result == BATTLE_LOSE) {
+                settled = true;
+                snprintf(message, sizeof(message), "Defeat. Upgrade your heroes and retry.");
+            }
+        }
 
         BeginDrawing();
 
         ClearBackground(background);
 
-        drawPlayerInfo(&player);
+        if (screen != TITLE && screen != CONFIRM_NEW) {
+            drawPlayerInfo(&player);
+        }
 
         switch (screen) {
 
             // =========================
             // MAIN MENU
             // =========================
+
+            case TITLE:
+
+                centerText("IDLE ARENA", 100, 60, goldColor);
+                centerText("Fantasy Card Battle RPG", 175, 24, LIGHTGRAY);
+
+                if (drawButton((Rectangle){350, 260, 300, 55}, "NEW GAME")) {
+                    if (hasSaveFile(SAVE_FILE_PATH) || hasSaveFile(BACKUP_SAVE)) {
+                        screen = CONFIRM_NEW;
+                    } else {
+                        resetPlayer(&player, &achievements);
+                        activeGame = true;
+                        changed(&player, &achievements, "New game started", message, sizeof(message));
+                        screen = MENU;
+                    }
+                }
+
+                if (drawButton((Rectangle){350, 335, 300, 55}, "CONTINUE")) {
+                    if (restoreGame(&player, &achievements)) {
+                        activeGame = true;
+                        selected = 0;
+                        teamSelected = 0;
+                        selectedSlot = 0;
+                        lastDraw = -1;
+                        snprintf(message, sizeof(message), "Game loaded!");
+                        screen = MENU;
+                    } else {
+                        snprintf(message, sizeof(message), "No compatible save. Start a new game.");
+                    }
+                }
+
+                if (drawButton((Rectangle){350, 410, 300, 55}, "EXIT GAME")) {
+                    running = false;
+                }
+
+                centerText(message, 510, 20, LIGHTGRAY);
+                centerText("Version 0.5", 650, 18, GRAY);
+                break;
+
+            case CONFIRM_NEW:
+
+                centerText("Start a new game?", 180, 40, goldColor);
+                centerText("This replaces your previous save.", 240, 22, WHITE);
+
+                if (drawButton((Rectangle){350, 320, 300, 55}, "YES - NEW GAME")) {
+                    resetPlayer(&player, &achievements);
+                    activeGame = true;
+                    selected = 0;
+                    teamSelected = 0;
+                    selectedSlot = 0;
+                    lastDraw = -1;
+                    changed(&player, &achievements, "New game started", message, sizeof(message));
+                    screen = MENU;
+                }
+
+                if (drawButton((Rectangle){350, 395, 300, 55}, "CANCEL")) {
+                    screen = TITLE;
+                    message[0] = '\0';
+                }
+                break;
 
             case MENU:
 
@@ -475,25 +689,15 @@ int main(void) {
                     (Rectangle){350, 205, 300, 55},
                     "START BATTLE")) {
 
-                    message = "";
+                    message[0] = '\0';
 
-                    if (getTeamCount(&player) > 0) {
+                    fightStage = player.stage;
 
-                        previewStage = player.stage;
-
-                        enemyCount = generateEnemies(
-                            previewStage,
-                            enemies
-                        );
-
-                        if (enemyCount > 0) {
-                            screen = BATTLE;
-                        } else {
-                            message = "Enemy generation failed!";
-                        }
-
+                    if (startFight(&player, &battle, &synergy, fightStage)) {
+                        settled = false;
+                        screen = BATTLE;
                     } else {
-                        message = "Select a team first!";
+                        snprintf(message, sizeof(message), "Select a valid team first!");
                     }
                 }
 
@@ -502,7 +706,7 @@ int main(void) {
                     "CHARACTERS")) {
 
                     selected = 0;
-                    message = "";
+                    message[0] = '\0';
                     screen = CHARACTERS;
                 }
 
@@ -512,7 +716,7 @@ int main(void) {
 
                     selectedSlot = 0;
                     teamSelected = 0;
-                    message = "";
+                    message[0] = '\0';
                     screen = TEAM;
                 }
 
@@ -520,7 +724,7 @@ int main(void) {
                     (Rectangle){350, 400, 300, 55},
                     "SUMMON")) {
 
-                    message = "";
+                    message[0] = '\0';
                     screen = SUMMON;
                 }
 
@@ -529,7 +733,7 @@ int main(void) {
                     "UPGRADE")) {
 
                     selected = 0;
-                    message = "";
+                    message[0] = '\0';
                     screen = UPGRADE;
                 }
 
@@ -537,7 +741,30 @@ int main(void) {
                     (Rectangle){350, 530, 300, 55},
                     "EXIT GAME")) {
 
-                    running = false;
+                    if (persist(&player, &achievements)) {
+                        running = false;
+                    } else {
+                        snprintf(message, sizeof(message), "Save failed!");
+                    }
+                }
+
+                // Additional functions beside the original main menu.
+                if (drawButton((Rectangle){690, 270, 260, 55}, "ACHIEVEMENTS")) {
+                    screen = ACHIEVEMENTS;
+                    message[0] = '\0';
+                }
+                if (drawButton((Rectangle){690, 335, 260, 55}, "SAVE GAME")) {
+                    snprintf(message, sizeof(message), "%s",
+                             persist(&player, &achievements) ? "Game saved!" : "Save failed!");
+                }
+                if (drawButton((Rectangle){690, 400, 260, 55}, "ENEMY PREVIEW")) {
+                    previewStage = player.stage;
+                    enemyCount = generateEnemies(previewStage, enemies);
+                    if (enemyCount > 0) {
+                        screen = ENEMY_PREVIEW;
+                    } else {
+                        snprintf(message, sizeof(message), "Enemy generation failed!");
+                    }
                 }
 
                 centerText(
@@ -546,7 +773,7 @@ int main(void) {
                 );
 
                 centerText(
-                    "Version 0.4",
+                    "Version 0.5",
                     650, 18, GRAY
                 );
 
@@ -607,15 +834,15 @@ int main(void) {
                     if (result >= 0) {
 
                         lastDraw = result;
-                        message = "Summon successful!";
+                        changed(&player, &achievements, "Summon successful!", message, sizeof(message));
 
                     } else if (result == -1) {
 
-                        message = "Collection is full!";
+                        snprintf(message, sizeof(message), "%s", "Collection is full!");
 
                     } else {
 
-                        message = "Not enough resources!";
+                        snprintf(message, sizeof(message), "%s", "Not enough resources!");
                     }
                 }
 
@@ -623,7 +850,7 @@ int main(void) {
                     (Rectangle){350, 615, 300, 55},
                     "BACK TO MENU")) {
 
-                    message = "";
+                    message[0] = '\0';
                     screen = MENU;
                 }
 
@@ -690,7 +917,7 @@ int main(void) {
                         (Rectangle){350, 540, 300, 55},
                         "UPGRADE")) {
 
-                        message = "";
+                        message[0] = '\0';
                         screen = UPGRADE;
                     }
                 }
@@ -699,7 +926,7 @@ int main(void) {
                     (Rectangle){350, 615, 300, 55},
                     "BACK TO MENU")) {
 
-                    message = "";
+                    message[0] = '\0';
                     screen = MENU;
                 }
 
@@ -737,7 +964,7 @@ int main(void) {
                         if (selected > 0)
                             selected--;
 
-                        message = "";
+                        message[0] = '\0';
                     }
 
                     if (drawButton(
@@ -748,7 +975,7 @@ int main(void) {
                             player.characterCount - 1)
                             selected++;
 
-                        message = "";
+                        message[0] = '\0';
                     }
 
                     int cost = getUpgradeCost(
@@ -778,19 +1005,19 @@ int main(void) {
 
                         if (result == 1) {
 
-                            message = "Upgrade successful!";
+                            changed(&player, &achievements, "Upgrade successful!", message, sizeof(message));
 
                         } else if (result == -2) {
 
-                            message = "Maximum level reached!";
+                            snprintf(message, sizeof(message), "%s", "Maximum level reached!");
 
                         } else if (result == -3) {
 
-                            message = "Not enough gold!";
+                            snprintf(message, sizeof(message), "%s", "Not enough gold!");
 
                         } else {
 
-                            message = "Invalid character!";
+                            snprintf(message, sizeof(message), "%s", "Invalid character!");
                         }
                     }
                 }
@@ -799,7 +1026,7 @@ int main(void) {
                     (Rectangle){350, 615, 300, 55},
                     "BACK TO MENU")) {
 
-                    message = "";
+                    message[0] = '\0';
                     screen = MENU;
                 }
 
@@ -877,7 +1104,7 @@ int main(void) {
                         )) {
 
                         selectedSlot = i;
-                        message = "";
+                        message[0] = '\0';
                     }
                 }
 
@@ -890,7 +1117,7 @@ int main(void) {
                         selectedSlot
                     );
 
-                    message = "Member removed!";
+                    changed(&player, &achievements, "Member removed!", message, sizeof(message));
                 }
 
                 centerText(
@@ -915,7 +1142,7 @@ int main(void) {
                         if (teamSelected > 0)
                             teamSelected--;
 
-                        message = "";
+                        message[0] = '\0';
                     }
 
                     if (drawButton(
@@ -926,7 +1153,7 @@ int main(void) {
                             player.characterCount - 1)
                             teamSelected++;
 
-                        message = "";
+                        message[0] = '\0';
                     }
 
                     if (drawButton(
@@ -941,17 +1168,31 @@ int main(void) {
 
                         if (result == 1) {
 
-                            message = "Team updated!";
+                            changed(&player, &achievements, "Team updated!", message, sizeof(message));
 
                         } else if (result == -3) {
 
-                            message = "Hero already in team!";
+                            snprintf(message, sizeof(message), "%s", "Hero already in team!");
 
                         } else {
 
-                            message = "Invalid selection!";
+                            snprintf(message, sizeof(message), "%s", "Invalid selection!");
                         }
                     }
+                }
+
+                evaluateTeamSynergies(&player, &synergy);
+                formatSynergySummary(&synergy, summary, sizeof(summary));
+                DrawText("Active Synergies", 30, 380, 17, GREEN);
+                int synergyY = 405;
+                for (int i = 0; i < MAX_SYNERGIES; i++) {
+                    if (synergy.list[i].active) {
+                        DrawText(synergy.list[i].name, 30, synergyY, 15, GREEN);
+                        synergyY += 20;
+                    }
+                }
+                if (synergy.activeCount == 0) {
+                    DrawText("None", 30, 405, 15, LIGHTGRAY);
                 }
 
                 centerText(
@@ -963,7 +1204,7 @@ int main(void) {
                     (Rectangle){350, 625, 300, 50},
                     "BACK TO MENU")) {
 
-                    message = "";
+                    message[0] = '\0';
                     screen = MENU;
                 }
 
@@ -973,13 +1214,151 @@ int main(void) {
             // BATTLE ARENA
             // =========================
 
+            case ACHIEVEMENTS: {
+
+                centerText("ACHIEVEMENTS", 65, 36, goldColor);
+                centerText(TextFormat("Unlocked: %d / %d",
+                                      getUnlockedAchievementCount(&achievements),
+                                      MAX_ACHIEVEMENTS), 110, 22, WHITE);
+
+                for (int i = 0; i < MAX_ACHIEVEMENTS; i++) {
+                    const Achievement *ach = &achievements.items[i];
+                    int x = 35 + (i % 2) * 475;
+                    int y = 145 + (i / 2) * 110;
+
+                    DrawRectangle(x, y, 455, 96, buttonColor);
+                    DrawRectangleLinesEx((Rectangle){x, y, 455, 96}, 2,
+                                         ach->unlocked ? GREEN : GRAY);
+                    DrawText(ach->title, x + 12, y + 10, 22,
+                             ach->unlocked ? GREEN : WHITE);
+                    DrawText(ach->unlocked ? "UNLOCKED" : "LOCKED",
+                             x + 330, y + 12, 15, ach->unlocked ? GREEN : GRAY);
+                    DrawText(ach->description, x + 12, y + 40, 18, LIGHTGRAY);
+                    DrawText(TextFormat("Reward: %d Gold + %d Tickets",
+                                        ach->rewardGold, ach->rewardTickets),
+                             x + 12, y + 68, 16, goldColor);
+                }
+
+                if (drawButton((Rectangle){350, 615, 300, 55}, "BACK TO MENU")) {
+                    screen = MENU;
+                    message[0] = '\0';
+                }
+                break;
+            }
+
+            // =========================
+            // ACTUAL AUTO BATTLE
+            // =========================
+
             case BATTLE: {
+
+                BattleResult result = getBattleResult(&battle);
+                EnemyType stageType = getStageType(fightStage);
+
+                centerText("BATTLE ARENA", 65, 36, goldColor);
+                centerText(TextFormat("Stage %d / %d    Round %d",
+                                      fightStage, MAX_STAGE, battle.round),
+                           110, 25, WHITE);
+                centerText(getEnemyTypeName(stageType), 142, 20,
+                           getEnemyTypeColor(stageType));
+
+                // Draw live enemy copies instead of the generation buffer.
+                int totalWidth = battle.enemyCount * 240 + (battle.enemyCount - 1) * 30;
+                int startX = (SCREEN_WIDTH - totalWidth) / 2;
+
+                for (int i = 0; i < battle.enemyCount; i++) {
+                    int x = startX + i * 270;
+                    drawEnemyCard(battle.enemies[i], x, 175);
+
+                    if (battle.enemies[i].hp <= 0) {
+                        DrawText("DEFEATED", x + 164, 185, 12, RED);
+                    } else if (battle.enemyEnraged[i]) {
+                        DrawText("ENRAGED", x + 170, 185, 12, ORANGE);
+                    }
+
+                    if (result == BATTLE_RUNNING && battle.attackerSide == 1 &&
+                        battle.attackerIndex == i) {
+                        DrawRectangleLinesEx((Rectangle){x, 175, 240, 190}, 4, goldColor);
+                    }
+                }
+
+                centerText(TextFormat("Enemy Power: %d",
+                                      getTotalEnemyPower(battle.enemies, battle.enemyCount)),
+                           369, 18, RED);
+
+                const char *status = result == BATTLE_WIN ? "VICTORY" :
+                                     result == BATTLE_LOSE ? "DEFEAT" : "VS";
+                centerText(status, 391, 25,
+                           result == BATTLE_WIN ? GREEN : result == BATTLE_LOSE ? RED : goldColor);
+
+                // Display live battle copies with synergy bonuses and current HP.
+                int teamPower = 0;
+                totalWidth = battle.heroCount * 240 + (battle.heroCount - 1) * 30;
+                startX = (SCREEN_WIDTH - totalWidth) / 2;
+
+                for (int i = 0; i < battle.heroCount; i++) {
+                    int x = startX + i * 270;
+                    drawTeamCard(battle.heroes[i], x, 422);
+                    teamPower += getCombatPower(battle.heroes[i]);
+
+                    if (battle.heroes[i].hp <= 0) {
+                        DrawText("DEFEATED", x + 165, 432, 12, RED);
+                    } else if (battle.heroShield[i]) {
+                        DrawText("SHIELD", x + 170, 432, 12, SKYBLUE);
+                    }
+
+                    if (result == BATTLE_RUNNING && battle.attackerSide == 0 &&
+                        battle.attackerIndex == i) {
+                        DrawRectangleLinesEx((Rectangle){x, 422, 240, 145}, 4, goldColor);
+                    }
+                }
+
+                centerText(TextFormat("Team Power: %d", teamPower), 571, 18, goldColor);
+                formatSynergySummary(&synergy, summary, sizeof(summary));
+                centerText(summary, 591, 16, GREEN);
+                centerText(battle.log, 609, 17, WHITE);
+
+                if (result == BATTLE_RUNNING) {
+                    if (drawButton((Rectangle){350, 642, 300, 40}, "RETREAT TO MENU")) {
+                        screen = MENU;
+                        message[0] = '\0';
+                    }
+                } else {
+                    // Show result message in the top status area on the next frame.
+                    centerText(message, 46, 15, LIGHTGRAY);
+                    if (drawButton((Rectangle){170, 642, 300, 40},
+                                   result == BATTLE_WIN && fightStage < MAX_STAGE ?
+                                   "NEXT STAGE" : "RETRY STAGE")) {
+                        if (result == BATTLE_WIN) {
+                            fightStage = player.stage;
+                        }
+                        if (startFight(&player, &battle, &synergy, fightStage)) {
+                            settled = false;
+                            message[0] = '\0';
+                        } else {
+                            screen = MENU;
+                            snprintf(message, sizeof(message), "Battle initialization failed!");
+                        }
+                    }
+                    if (drawButton((Rectangle){530, 642, 300, 40}, "BACK TO MENU")) {
+                        screen = MENU;
+                        message[0] = '\0';
+                    }
+                }
+                break;
+            }
+
+            // =========================
+            // ORIGINAL ENEMY PREVIEW (NO PROGRESSION OR REWARDS)
+            // =========================
+
+            case ENEMY_PREVIEW: {
 
                 EnemyType stageType =
                     getStageType(previewStage);
 
                 centerText(
-                    "BATTLE ARENA",
+                    "ENEMY PREVIEW - NO REWARDS",
                     65, 36, goldColor
                 );
 
@@ -1110,7 +1489,7 @@ int main(void) {
                     (Rectangle){405, 635, 190, 45},
                     "BACK TO MENU")) {
 
-                    message = "";
+                    message[0] = '\0';
                     screen = MENU;
                 }
 
@@ -1148,6 +1527,10 @@ int main(void) {
         }
 
         EndDrawing();
+    }
+
+    if (activeGame && !persist(&player, &achievements)) {
+        fprintf(stderr, "Could not save game.\n");
     }
 
     CloseWindow();

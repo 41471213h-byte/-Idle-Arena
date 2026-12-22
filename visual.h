@@ -3,6 +3,15 @@
 
 #include "raylib.h"
 #include "game.h"
+#ifndef RARITY_R
+#define RARITY_R R
+#endif
+#ifndef RARITY_SR
+#define RARITY_SR SR
+#endif
+#ifndef RARITY_SSR
+#define RARITY_SSR SSR
+#endif
 
 #define VISUAL_SCREEN_WIDTH  1000
 #define VISUAL_SCREEN_HEIGHT 700
